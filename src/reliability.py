@@ -91,6 +91,11 @@ class ReliableChannel:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         disable_udp_connreset(self.sock)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+            try:   # big buffers: bursts of fragments must not be dropped by the OS
+                self.sock.setsockopt(socket.SOL_SOCKET, opt, 4 * 1024 * 1024)
+            except OSError:
+                pass
         self.sock.bind((host, port))
         self.sock.settimeout(0.2)
         self.port = self.sock.getsockname()[1]

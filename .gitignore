@@ -4,3 +4,9 @@ __pycache__/
 .vscode/
 *.bin
 downloads/
+storage_*/
+sample_files/
+downloaded_*
+storage_*/
+sample_files/
+downloaded_*
