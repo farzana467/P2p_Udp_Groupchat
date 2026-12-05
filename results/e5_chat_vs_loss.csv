@@ -1,0 +1,4 @@
+loss_percent,messages_expected,messages_delivered,in_order_no_duplicates,seconds,retransmissions
+0,600,600,True,0.15,0
+10,600,600,True,4.18,362
+20,600,600,True,4.18,828

@@ -1,0 +1,4 @@
+replicas,chunks,storage_overhead_x,max_share_of_file_on_one_peer_percent,publish_seconds,worst_availability_lose_1_peer_percent,worst_availability_lose_2_peers_percent
+1,128,1.0,27.3,0.21,72.7,46.9
+2,128,2.0,53.1,0.4,100.0,78.1
+3,128,3.0,79.7,0.47,100.0,100.0

@@ -1,0 +1,5 @@
+loss_percent,packets,seconds,throughput_KBps,retransmissions,all_delivered_in_order
+0,400,0.029,13663.8,0,True
+5,400,2.34,166.9,95,True
+10,400,3.462,112.8,259,True
+20,400,10.596,36.9,724,True

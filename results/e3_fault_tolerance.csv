@@ -1,0 +1,4 @@
+trial,baseline_seconds,with_crash_seconds,extra_seconds_due_to_crash,retries,file_ok,crash_detected_after_s,two_copies_restored_after_s
+1,0.67,2.39,1.72,3,True,2.34,2.55
+2,0.67,2.35,1.68,3,True,2.3,2.51
+3,0.65,2.39,1.74,4,True,2.32,2.53
