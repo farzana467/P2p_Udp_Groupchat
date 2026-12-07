@@ -7,7 +7,7 @@ reliable chat, distributed chunked file storage and multi-source download.
 | Member | GitHub | Main responsibility |
 |---|---|---|
 | Farzana Asghar | farzana467 | Code, protocol spec, design section of report |
-| Aafia (edit full name) | aafiaattique | Report: introduction, results, references |
+| Aafia Attique | aafiaattique | Report: introduction, results, references |
 | Eesha Amir | Eesha-Amir | Testing on real laptops, demo script, limitations |
 
 ## Features
