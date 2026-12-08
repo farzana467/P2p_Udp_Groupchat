@@ -1,24 +1,8 @@
-"""Interactive demo: P2P chat + distributed file storage + multi-source download.
-
-Open 4 terminals (each peer keeps its chunks in its own folder  storage_<port>/ ):
+"""Interactive demo: chat + distributed file storage + multi-source download.
   python src/demo_files.py 5001 --name Ali
   python src/demo_files.py 5002 --name Sara --bootstrap 127.0.0.1:5001
-  python src/demo_files.py 5003 --name Omar --bootstrap 127.0.0.1:5001
-  python src/demo_files.py 5004 --name Hina --bootstrap 127.0.0.1:5002
-
-Typical demo (in any terminal):
-  /gen big1.bin 3          create a 3 MB random test file in ./sample_files/
-  /publish sample_files/big1.bin
-  /gen big2.bin 3
-  /publish sample_files/big2.bin
-  /files                   list shared files (known to every peer)
-  /stored                  how many chunks THIS peer stores (never the whole file)
-  /holders big1.bin        how many copies of each chunk exist
-  /download big1.bin       (in another terminal) fetch from several peers in parallel
-  -> while it downloads, press Ctrl+C in a peer terminal (or type /quit there) to crash it.
-
-Other commands: /peers  /leave  /quit (abrupt stop = crash)  or type text to chat.
-Options: --loss 0.1 simulates 10% packet loss, --lan broadcasts JOIN on the LAN.
+Commands: /gen name MB, /publish path, /files, /stored, /holders name, /download name [dest],
+/peers, /leave, /quit, or text to chat. Options: --loss 0.1, --lan
 """
 import argparse
 import os
@@ -41,32 +25,23 @@ def main():
     for b in a.bootstrap:
         h, pt = b.rsplit(":", 1)
         boot.append((h, int(pt)))
-    names = {}
+    holder = {}
 
-    def on_message(msg, addr):
-        if msg["type"] == p.CHAT:
-            print("<%s> %s" % (names.get(msg["sender_id"], msg["sender_id"]),
-                               msg["payload"].decode(errors="replace")))
+    def name_of(pid):
+        return holder["node"].pm.peer_name(pid)
+
+    def on_chat(msg, addr):
+        print("<%s> %s" % (name_of(msg["sender_id"]), msg["payload"].decode(errors="replace")))
 
     node = FileNode(a.port, "storage_%d" % a.port, name=a.name, bootstrap=boot,
-                    broadcast_port=a.port if a.lan else None, loss_rate=a.loss)
+                    broadcast_port=a.port if a.lan else None, loss_rate=a.loss,
+                    on_chat=on_chat,
+                    on_joined=lambda i: print("[+] %s joined" % i["name"]),
+                    on_left=lambda pid, r: print("[-] %s left (%s)" % (name_of(pid), r)))
+    holder["node"] = node
     pm = node.pm
-    pm.on_message_chat = None
-    orig = node._on_message
 
-    def combined(msg, addr):          # chat + file messages share one channel
-        if msg["type"] == p.CHAT:
-            on_message(msg, addr)
-        else:
-            orig(msg, addr)
-    pm.on_message = combined
-    pm.on_peer_joined = lambda i: (names.__setitem__(i["id"], i["name"]),
-                                   print("[+] %s joined" % i["name"]), node._on_joined(i))
-    pm.on_peer_left = lambda pid, r: (print("[-] %s left (%s)" % (names.get(pid, pid), r)),
-                                      node._on_left(pid, r))
-
-    print("%s (id %d) on UDP %d. Commands: /gen /publish /files /stored /holders /download "
-          "/peers /leave /quit" % (pm.name, node.my_id, node.port))
+    print("%s (id %d) on UDP %d." % (pm.name, node.my_id, node.port))
     while True:
         try:
             line = input().strip()
@@ -85,13 +60,26 @@ def main():
             elif cmd == "/peers":
                 for i in pm.get_peers():
                     print("  %s (id %d) %s:%d" % (i["name"], i["id"], i["addr"][0], i["addr"][1]))
+                if not pm.get_peers():
+                    print("  (no peers yet)")
+            elif cmd == "/pm":
+                # private one-to-one message: /pm <name> <text>
+                if len(args) < 2:
+                    print("  usage: /pm <name> <text>")
+                else:
+                    match = [i for i in pm.get_peers() if i["name"].lower() == args[0].lower()]
+                    if not match:
+                        print("  no such peer (see /peers)")
+                    else:
+                        pm.send_to(match[0]["id"], p.CHAT, ("[private] " + " ".join(args[1:])).encode())
+                        print("  sent privately to", match[0]["name"])
             elif cmd == "/gen":
                 os.makedirs("sample_files", exist_ok=True)
                 path = os.path.join("sample_files", args[0])
                 mb = float(args[1]) if len(args) > 1 else 3
                 rnd = random.Random(args[0])
                 with open(path, "wb") as f:
-                    f.write(bytes(rnd.getrandbits(8) for _ in range(int(mb * 1024 * 1024))))
+                    f.write(rnd.randbytes(int(mb * 1024 * 1024)))
                 print("  created", path)
             elif cmd == "/publish":
                 print("  publishing (splitting into chunks and distributing)...")

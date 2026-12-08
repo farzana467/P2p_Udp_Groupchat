@@ -1,24 +1,9 @@
-"""Peer discovery and membership (no central server).
-
-Every peer runs a PeerManager that sits on top of ReliableChannel and provides:
-  * Discovery  : JOIN is sent to bootstrap peers (host, port) and/or LAN-broadcast.
-                 The bootstrap peer is only needed for the first contact; the JOIN_ACK
-                 carries the member list and the new peer then contacts everyone itself.
-  * Membership : every peer keeps its own peer table (id -> addr, name, last_seen).
-  * Liveness   : HEARTBEAT (unreliable) every heartbeat_interval seconds. A peer silent
-                 for peer_timeout seconds is declared crashed and removed.
-  * Leaving    : leave() sends LEAVE (graceful); close() just stops (acts like a crash).
-  * Callbacks  : on_peer_joined(info), on_peer_left(peer_id, reason).
-
-Payloads are UTF-8 JSON:
-  JOIN      {"name": str, "session": int}
-  JOIN_ACK  {"name": str, "session": int, "members": [{"id","name","host","port"}, ...]}
-  HEARTBEAT (empty)      LEAVE (empty)
-
-A random 'session' number identifies one run of a peer. If a peer restarts (new session)
-the sequence state kept for it is reset on both sides, so it can rejoin cleanly.
-Limitation: a peer that the reliability layer declared failed must restart to rejoin.
-Use ids that are unique per peer (default: random 31-bit number).
+"""Peer discovery and membership (no central server). JSON payloads:
+  JOIN {"name","session"}  JOIN_ACK {"name","session","members":[{"id","name","host","port"}]}
+  HEARTBEAT {"m": [[id, host, port], ...]}  (the sender's member list; may be empty)   LEAVE (empty)
+Membership gossip: every heartbeat carries the sender's member list. A peer that learns of an
+unknown live peer this way sends it a JOIN, so views that drifted apart (for example after
+false timeouts) converge again without any central server.
 """
 import json
 import random
@@ -45,9 +30,10 @@ class PeerManager:
         self.peer_timeout = peer_timeout
 
         self.lock = threading.RLock()
-        self.peers = {}            # id -> {"id","name","addr","session","last_seen"}
-        self.known_sessions = {}   # id -> last session seen
-        self.wanted = {}           # id -> [addr, tries]  (members we still must contact)
+        self.peers = {}
+        self.known_sessions = {}
+        self.names = {}            # id -> name, kept even after the peer left
+        self.wanted = {}
         self.running = True
         self._last_join = 0.0
 
@@ -57,10 +43,14 @@ class PeerManager:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    # ------------------------------------------------------------ public API
     def get_peers(self):
         with self.lock:
             return [dict(v) for v in self.peers.values()]
+
+    def peer_name(self, peer_id, default=None):
+        """Name of a peer (also for peers that have already left)."""
+        with self.lock:
+            return self.names.get(peer_id, default if default is not None else peer_id)
 
     def peer_ids(self):
         with self.lock:
@@ -73,7 +63,6 @@ class PeerManager:
             return self.channel.send_reliable(info["addr"], msg_type, payload)
 
     def broadcast_reliable(self, msg_type, payload=b""):
-        """Reliable send to every known peer (used for group chat)."""
         for info in self.get_peers():
             try:
                 self.channel.send_reliable(info["addr"], msg_type, payload)
@@ -81,21 +70,18 @@ class PeerManager:
                 pass
 
     def leave(self):
-        """Graceful departure: tell everyone, then stop."""
         peers = self.get_peers()
-        self.running = False        # stop heartbeats/JOIN handling first (no ghost re-adds)
+        self.running = False
         for info in peers:
-            for _ in range(3):      # LEAVE is unreliable, repeat to survive loss
+            for _ in range(3):
                 self.channel.send_unreliable(info["addr"], p.LEAVE)
         time.sleep(0.1)
         self.close()
 
     def close(self):
-        """Stop silently (other peers will detect this as a crash)."""
         self.running = False
         self.channel.close()
 
-    # ------------------------------------------------------------ joining
     def _join_payload(self):
         return json.dumps({"name": self.name, "session": self.session}).encode()
 
@@ -109,16 +95,15 @@ class PeerManager:
             self._send_join(("255.255.255.255", self.broadcast_port))
 
     def _register(self, sid, addr, name, session):
-        """Add/refresh a peer. Returns the info dict if it is newly added, else None."""
         with self.lock:
             known = self.known_sessions.get(sid)
             if known is not None and known != session:
-                # peer restarted: forget old sequence numbers on both directions
                 old = self.peers.get(sid)
                 self.channel.reset_peer(peer_id=sid, addr=old["addr"] if old else addr)
                 self.channel.reset_peer(addr=addr)
                 self.peers.pop(sid, None)
             self.known_sessions[sid] = session
+            self.names[sid] = name
             self.wanted.pop(sid, None)
             is_new = sid not in self.peers
             info = {"id": sid, "name": name, "addr": addr, "session": session,
@@ -162,6 +147,23 @@ class PeerManager:
                     self.wanted[mid] = [(m["host"], int(m["port"])), 0]
         self._contact_wanted()
 
+    def _learn_members(self, payload):
+        """Heartbeat gossip: remember peers we do not know yet and contact them."""
+        if not payload:
+            return
+        try:
+            members = json.loads(payload.decode())["m"]
+        except Exception:
+            return
+        with self.lock:
+            for m in members[:30]:
+                try:
+                    mid, host, port = int(m[0]), str(m[1]), int(m[2])
+                except Exception:
+                    continue
+                if mid != self.my_id and mid not in self.peers and mid not in self.wanted:
+                    self.wanted[mid] = [(host, port), 0]
+
     def _contact_wanted(self):
         with self.lock:
             todo = [(mid, w[0]) for mid, w in self.wanted.items()]
@@ -172,7 +174,6 @@ class PeerManager:
         for _, addr in todo:
             self._send_join(addr)
 
-    # ------------------------------------------------------------ incoming
     def _on_packet(self, msg, addr):
         if not self.running:
             return
@@ -182,12 +183,13 @@ class PeerManager:
         elif t == p.JOIN_ACK:
             self._handle_join_ack(msg, addr)
         elif t == p.HEARTBEAT:
+            self._learn_members(msg["payload"])
             with self.lock:
                 info = self.peers.get(sid)
                 if info:
                     info["last_seen"] = time.time()
                     return
-            self._send_join(addr)   # unknown sender: introduce ourselves
+            self._send_join(addr)
         elif t == p.LEAVE:
             self._remove(sid, "left")
         else:
@@ -210,17 +212,20 @@ class PeerManager:
         if info and self.on_peer_left:
             self.on_peer_left(sid, reason)
 
-    # ------------------------------------------------------------ background loop
     def _loop(self):
         while self.running:
             now = time.time()
             peers = self.get_peers()
+            members = [[i["id"], i["addr"][0], i["addr"][1]] for i in peers[:30]]
+            hb = json.dumps({"m": members}, separators=(",", ":")).encode() if members else b""
             for info in peers:
-                self.channel.send_unreliable(info["addr"], p.HEARTBEAT)
-                if now - info["last_seen"] > self.peer_timeout:
+                self.channel.send_unreliable(info["addr"], p.HEARTBEAT, hb)
+                # liveness = the newest sign of life of ANY kind (heartbeat, data, or ACK)
+                last_sign = max(info["last_seen"], self.channel.last_rx.get(info["id"], 0.0))
+                if now - last_sign > self.peer_timeout:
                     self._remove(info["id"], "timeout")
             if not peers and now - self._last_join >= self.heartbeat_interval:
                 self._last_join = now
-                self._send_join_wave()          # keep trying until someone answers
+                self._send_join_wave()
             self._contact_wanted()
             time.sleep(self.heartbeat_interval)

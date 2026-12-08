@@ -1,7 +1,11 @@
-# Protocol Specification, version 1
+# Protocol Specification, version 1 (revision 2)
 
 Transport: UDP. One datagram carries one packet (header + payload). Integers are big-endian
 (network byte order). Maximum payload 1400 bytes so a datagram stays below a 1500-byte MTU.
+
+Revision 2 changes (no header change): HEARTBEAT carries the sender's member list (section 2 and 4);
+a peer reported as failed keeps its stream and is probed (section 3, rule 6); liveness counts any
+packet (section 4).
 
 ## 1. Header (19 bytes, struct format `!BBBIIIHH`)
 | Offset | Size | Field | Description |
@@ -21,8 +25,8 @@ Transport: UDP. One datagram carries one packet (header + payload). Integers are
 | 1 | JOIN | no | JSON `{"name": str, "session": int}` |
 | 2 | JOIN_ACK | yes | JSON `{"name", "session", "members": [{"id","name","host","port"}]}` |
 | 3 | LEAVE | no (sent 3 times) | empty |
-| 4 | HEARTBEAT | no | empty |
-| 5 | CHAT | yes | UTF-8 text |
+| 4 | HEARTBEAT | no | empty, or JSON `{"m": [[id, host, port], ...]}` (sender's member list, at most 30 entries) |
+| 5 | CHAT | yes | UTF-8 text (a private message is a CHAT sent to one peer, text starts with `[private] `) |
 | 6 | ACK | no | empty (ack_num holds the acknowledged seq_num) |
 | 7 | FILE_LIST | yes | blob: JSON `{"files": [manifest, ...]}` |
 | 8 | CHUNK_MAP | yes | blob: JSON `{"inv": {file_id: [chunk_index, ...]}}` |
@@ -55,25 +59,35 @@ Fragments travel as reliable packets, so they arrive in order. The receiver reas
 4. Sliding send window: 32 unacknowledged packets per destination.
 5. The receiver buffers out-of-order packets (up to 256 ahead), drops duplicates, and delivers to
    the application in seq_num order per sender.
-6. A peer is declared failed when 8 retries are used up and nothing at all was heard from it for
-   10 s, or when its heartbeats stop (see 4).
+6. A peer is reported as failed when 8 retries are used up and nothing at all was heard from it for
+   10 s. Its stream is NOT destroyed: unacknowledged packets are kept and the lowest one is probed
+   every 5 s. When any packet from that peer arrives again, retransmission resumes at once and
+   ordering and exactly-once delivery continue without a reset. While the peer is failed and the
+   window is full, sending fails immediately.
 7. No congestion control (not required).
+8. UDP socket send and receive buffers are set to 4 MB so bursts of fragments are not dropped by the OS.
 
 ## 4. Membership
 - JOIN is sent to bootstrap addresses and/or LAN broadcast, repeated every heartbeat interval until
   some peer answers. The answer (JOIN_ACK) contains the member list; the new peer then sends JOIN
   to every member it did not know. The bootstrap peer is not needed after joining.
-- HEARTBEAT every 1 s to every known peer. A peer silent for 5 s is removed (crash).
-- LEAVE is sent 3 times for a graceful departure.
+- HEARTBEAT every 1 s to every known peer, carrying the sender's member list. A peer that learns of
+  a member it does not know sends it a JOIN (repeated up to 10 times). This repairs views that drifted
+  apart, for example after false timeouts.
+- Liveness: a peer is removed (reason "timeout") when the newest sign of life of ANY kind (heartbeat,
+  data or ACK) is older than 5 s. A heartbeat from an unknown sender is answered with a JOIN.
+- LEAVE is sent 3 times for a graceful departure. A removed peer's name is remembered.
 
 ## 5. File storage
 - File split into 16 KB chunks. Each chunk is stored on 2 peers: the 2 peers with the highest
   SHA-256("file_id:chunk_index:peer_id") score (rendezvous hashing). Every peer computes this alone.
 - publish: send FILE_LIST to all peers, then CHUNK_DATA (op=store) for every chunk to its 2 holders.
-- Each peer announces held chunks with CHUNK_MAP when they change and at least every 5 s.
+- Each peer announces held chunks with CHUNK_MAP when they change and at least every 5 s. The
+  announcement of a removed peer is kept for 60 s but counted only while that peer is in the peer
+  table, so a false timeout does not make chunk locations disappear.
 - Join: existing peers send FILE_LIST to the newcomer; after 3 s the newcomer fetches the chunks it is
-  responsible for (CHUNK_REQUEST / CHUNK_DATA). Peer leave/crash: placement is recomputed from the
-  remaining peers, so missing replicas are fetched again (re-replication).
+  responsible for (CHUNK_REQUEST / CHUNK_DATA, 12 fetches in parallel). Peer leave/crash: placement is
+  recomputed from the remaining peers, so missing replicas are fetched again (re-replication).
 - A peer deletes a chunk it is not responsible for only after 2 other live peers announced it for 3 s.
 
 ## 6. Download

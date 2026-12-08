@@ -1,5 +1,10 @@
 """Reliability layer: TCP-like reliable, in-order, duplicate-free delivery over UDP.
 
+Failure handling: when a peer is silent for silence_timeout seconds (and retries ran out) it is
+reported through on_peer_failed, but its stream is NOT destroyed: unacknowledged packets are kept
+and one probe is sent every PROBE_INTERVAL seconds. When any packet from the peer arrives again,
+retransmission resumes and ordering/exactly-once delivery continue without a reset.
+
 Mechanisms (congestion control is intentionally omitted, as allowed):
   * Per-destination sequence numbers (start at 1) on every reliable packet.
   * Per-packet ACKs (selective acknowledgement: ack_num = seq being acknowledged).
@@ -9,25 +14,6 @@ Mechanisms (congestion control is intentionally omitted, as allowed):
   * Receiver buffers out-of-order packets, drops duplicates (but re-ACKs them),
     and delivers to the application strictly in sequence order per sender.
   * Optional simulated packet loss (loss_rate) for testing on one machine.
-
-Packets sent with send_unreliable() (HEARTBEAT, discovery broadcast...) carry no
-RELIABLE flag, are never ACKed or retransmitted, and are delivered immediately.
-
-Usage:
-    def on_message(msg, addr): ...        # msg is the dict from protocol.unpack
-    def on_failed(addr): ...              # called when a peer stops ACKing
-    ch = ReliableChannel(my_id=1, port=5001, on_message=on_message,
-                         on_peer_failed=on_failed, loss_rate=0.2)
-    ch.send_reliable(("127.0.0.1", 5002), protocol.CHAT, b"hello")
-    ch.close()
-
-A peer is declared failed only when retries are exhausted AND it has sent nothing
-(no ACK, no packet) for silence_timeout seconds, so heavy loss alone does not
-cause false failures. After failure, send_reliable() to that address raises
-ConnectionError until reset_peer() is called.
-
-Note: sequence state is per peer. When a peer (re)joins, call reset_peer() on
-both sides so numbering starts again from 1 (the JOIN handler should do this).
 """
 import random
 import socket
@@ -41,6 +27,7 @@ RECV_WINDOW = 256      # max distance ahead of 'expected' we are willing to buff
 INITIAL_RTO = 0.4      # seconds
 MIN_RTO = 0.15
 MAX_RTO = 1.0
+PROBE_INTERVAL = 5.0   # a peer declared failed is probed this often (its stream is kept)
 
 
 def disable_udp_connreset(sock):
@@ -67,7 +54,8 @@ class _SendState:
         self.rttvar = None
         self.rto = INITIAL_RTO
         self.last_heard = time.time()   # last time this peer sent us anything
-        self.dead = False
+        self.failed = False             # gave up for now; stream is kept and probed
+        self.last_probe = 0.0
 
 
 class _RecvState:
@@ -101,6 +89,7 @@ class ReliableChannel:
         self.port = self.sock.getsockname()[1]
 
         self.cond = threading.Condition()
+        self.last_rx = {}      # sender id -> time of the last valid packet of ANY kind
         self.send_state = {}   # addr -> _SendState
         self.recv_state = {}   # sender_id -> _RecvState
         self.running = True
@@ -135,17 +124,15 @@ class ReliableChannel:
         deadline = time.time() + timeout
         with self.cond:
             st = self.send_state.setdefault(addr, _SendState())
-            if st.dead:
-                raise ConnectionError("peer %s is marked failed" % (addr,))
             while len(st.pending) >= self.window:
                 if not self.running:
                     raise ConnectionError("channel closed")
+                if st.failed:
+                    raise ConnectionError("peer %s is not answering" % (addr,))
                 if time.time() > deadline:
                     raise TimeoutError("send window full")
                 self.cond.wait(0.1)
                 st = self.send_state.setdefault(addr, _SendState())
-                if st.dead:
-                    raise ConnectionError("peer %s is marked failed" % (addr,))
             if not st.pending:
                 st.last_heard = time.time()   # silence is measured from now
             seq = st.next_seq
@@ -161,11 +148,11 @@ class ReliableChannel:
         """Block until nothing is awaiting an ACK. True if all were acked."""
         deadline = time.time() + timeout
         with self.cond:
-            while any(st.pending for st in self.send_state.values() if not st.dead):
+            while any(st.pending for st in self.send_state.values() if not st.failed):
                 if time.time() > deadline:
                     return False
                 self.cond.wait(0.1)
-            return not any(st.dead for st in self.send_state.values())
+            return not any(st.failed for st in self.send_state.values())
 
     def pending_count(self, addr=None):
         with self.cond:
@@ -202,9 +189,16 @@ class ReliableChannel:
                 continue
             if msg["sender_id"] == self.my_id:
                 continue  # our own broadcast echoing back
+            now = time.time()
+            self.last_rx[msg["sender_id"]] = now      # ACKs and data count as liveness too
             st = self.send_state.get(addr)
             if st:
-                st.last_heard = time.time()
+                st.last_heard = now
+                if st.failed:                          # peer is back: resume, nothing was lost
+                    with self.cond:
+                        st.failed = False
+                        for e in st.pending.values():
+                            e[2], e[3] = 0.0, 1     # retransmit now; no RTT sample (Karn)
             if msg["type"] == p.ACK:
                 self._handle_ack(addr, msg["ack"])
             elif msg["flags"] & p.FLAG_RELIABLE:
@@ -267,15 +261,16 @@ class ReliableChannel:
             failed = []
             with self.cond:
                 for addr, st in list(self.send_state.items()):
-                    if st.dead:
+                    if st.failed:                      # keep the stream alive with a slow probe
+                        if st.pending and now - st.last_probe >= PROBE_INTERVAL:
+                            st.last_probe = now
+                            to_send.append((st.pending[min(st.pending)][0], addr))
                         continue
                     dead = False
                     for seq, e in list(st.pending.items()):
                         timeout = min(MAX_RTO, st.rto * (2 ** min(e[3], 3)))
                         if now - e[2] < timeout:
                             continue
-                        # Failed only if retries are exhausted AND the peer has
-                        # been completely silent (no ACK of any kind) for a while.
                         if (e[3] >= self.max_retries and
                                 now - st.last_heard > self.silence_timeout):
                             dead = True
@@ -286,8 +281,8 @@ class ReliableChannel:
                         self.stats["retransmits"] += 1
                     if dead:
                         failed.append(addr)
-                        st.dead = True
-                        st.pending.clear()
+                        st.failed = True               # pending packets are KEPT, not dropped
+                        st.last_probe = now
                 if failed:
                     self.cond.notify_all()
             for pkt, addr in to_send:
