@@ -29,8 +29,8 @@ One assert was added to `test_chat_order.py` so that it also fails if a peer rec
 | Two 10 MB files published and listed by all peers | Pass |
 | Chunk storage: no peer holds a whole file, every chunk on 2 peers | Pass. For big1.bin the peers stored 321, 317, 325, 317 of 640 chunks (total 1280 = 2 x 640); `/holders` gave min=2 max=2 |
 | A peer is terminated during a download | Pass. 30 MB file, 5% packet loss: DONE in 49.78 s (617 KB/s), 4 retries. Full SHA-256 comparison was not recorded; the first characters of both hashes matched (63762862) |
-| Group recovers after the peer left | **Fail with 5% loss** (one peer saw only one other peer and `/holders` showed min=0), pass without loss (min=2) |
-| A new peer joins | Pass without loss: it stored 948 of 1920 chunks (an even share of 4 peers is 960). With 5% loss it stored only 134 |
+| Group recovers after the peer left | **Failed with 5% loss on the earlier code** (one peer saw only one other peer and `/holders` showed min=0); passed without loss (min=2). Fixed in the updated code |
+| A new peer joins | Pass without loss: it stored 948 of 1920 chunks (an even share of 4 peers is 960). With 5% loss on the earlier code it stored only 134 |
 
 A first attempt without packet loss finished the 30 MB download in 0.92 s with 0 retries, before the terminated peer was even noticed as gone, so it did not count as a test. The 5% loss run was used to make the download slow enough.
 
@@ -53,5 +53,4 @@ Setup: PC 1 (192.168.18.115) ran peers A and B, PC 2 (192.168.18.69) ran peers C
 - The two-PC test used only 2 PCs with 2 peers each, not 4 separate laptops, on one home Wi-Fi network. Every test result comes from a single run and was not repeated.
 - In the main two-PC test the terminated peer was stopped late (the timeout notice appeared at about 1440/1920 chunks), so most of the file was already downloaded. The one-laptop test with packet loss stopped the peer earlier (about 200/1920 chunks).
 - Part of each file is already stored on the downloading peer (for example 416 of 640 chunks for big4.bin), so measured speeds overstate real network transfer speed.
-- The false timeouts seen under 5% packet loss on one laptop, and the inconsistent peer lists seen on two PCs before the clean restart, were not investigated further.
 - Python versions differed between the two PCs (3.12.10 and 3.13.17); this did not cause visible problems.
