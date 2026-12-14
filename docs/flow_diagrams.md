@@ -1,8 +1,5 @@
 # Flow diagrams
 
-These are Mermaid diagrams. GitHub renders them automatically. For the report, paste each
-block into https://mermaid.live and export it as PNG/SVG.
-
 ## 1. Reliable delivery over UDP (selective repeat, no congestion control)
 
 ```mermaid
