@@ -13,11 +13,16 @@ import time
 import protocol as p
 from reliability import ReliableChannel
 
+# Seconds without any sign of life before a peer is removed ("left (timeout)").
+# Design value in the report: 5.0. Raised for an unstable hotspot demo.
+# 300.0 would be 5 minutes, but then a real crash is only noticed after 5 minutes.
+PEER_TIMEOUT = 30.0
+
 
 class PeerManager:
     def __init__(self, port, name="", my_id=None, bootstrap=None, broadcast_port=None,
                  on_message=None, on_peer_joined=None, on_peer_left=None,
-                 loss_rate=0.0, heartbeat_interval=1.0, peer_timeout=5.0):
+                 loss_rate=0.0, heartbeat_interval=1.0, peer_timeout=PEER_TIMEOUT):
         self.my_id = my_id if my_id is not None else random.getrandbits(31)
         self.session = random.getrandbits(31)
         self.name = name or ("peer%d" % (self.my_id % 1000))
