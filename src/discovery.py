@@ -14,9 +14,9 @@ import protocol as p
 from reliability import ReliableChannel
 
 # Seconds without any sign of life before a peer is removed ("left (timeout)").
-# Design value in the report: 5.0. Raised for an unstable hotspot demo.
-# 300.0 would be 5 minutes, but then a real crash is only noticed after 5 minutes.
-PEER_TIMEOUT = 30.0
+# Design value in the report: 5.0. Raised to 15 minutes for an unstable hotspot demo.
+# With 900.0 a real crash is only noticed after 15 minutes (use 30.0 to show recovery in a viva).
+PEER_TIMEOUT = 900.0
 
 
 class PeerManager:
