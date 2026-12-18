@@ -12,7 +12,7 @@ reliable chat, distributed chunked file storage and multi-source download.
 | Umna Ramzan | (UmnaRamzan20) | Live demo and rehearsal log, private message command, storage checker |
 | Farzana Asghar | farzana467 | Code, protocol spec, design section of report |
 | Aafia  | aafiaattique | Report: introduction, results, references |
-| Eesha Amir | Eesha-Amir | Testing on real laptops, demo script, limitations |
+| Eesha Amir | Eesha-Amir | Testing on real laptops, demo script, Test files, limitations |
 | umna ramzan|
 
 ## Features
